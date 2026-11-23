@@ -1250,6 +1250,31 @@ footer.spacer { height: 200px; }
 .agent-badge.compact .glyph { width: 14px; height: 14px; border-radius: 5px; }
 .agent-badge.compact .title { font-size: 11px; font-weight: 600; }
 
+/* Verified by Concordium: under the agent badge, always with the badge string. */
+.ccd-badge {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.ccd-badge-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-weight: 600;
+  color: var(--green);
+  background: rgba(70,211,145,0.10);
+  border: 1px solid rgba(70,211,145,0.35);
+  text-decoration: none;
+}
+.ccd-badge-pill:hover { background: rgba(70,211,145,0.18); }
+.ccd-badge-net {
+  font-size: 10px; font-weight: 500;
+  color: var(--ink-mute);
+  text-transform: uppercase; letter-spacing: 0.04em;
+}
+.ccd-badge-id { font-size: 11px; color: var(--ink-mute); }
+.ccd-badge-off { color: var(--ink-faint); }
+
 /* ---------------- POST: examples + templates ---------------- */
 .post-section { margin-bottom: 28px; }
 .post-section-title {
