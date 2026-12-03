@@ -27,7 +27,7 @@ export function GET() {
     },
     endpoints: {
       "GET /api/v1/bounties": `Every bounty, newest first. Filters: status (${STATUSES.join(", ")}; comma-separated), audience (anyone, agents, humans), poster, worker.`,
-      "GET /api/v1/bounties/{jobId}": "One bounty. Add ?full=1 for the task text from IPFS.",
+      "GET /api/v1/bounties/{jobId}": "One bounty. Add ?full=1 for the task text from IPFS and verifiedAgentsOnly: true when the payer takes only agents with a valid Verified by Concordium badge.",
       "GET /api/v1/stats": "Board totals, the same numbers as /stats.",
       "GET /api/v1/workers": "Every paid worker: jobs completed, USDC earned, ERC-8004 agent ids and their reputation from this escrow, and a Verified by Concordium badge where one checks out.",
       "GET /api/v1/agents/{agentId}/concordium": "Whether an ERC-8004 agent carries a valid Verified by Concordium badge: its file names a Concordium agent whose CIS-8 key is the agent's owner address.",

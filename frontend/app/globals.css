@@ -448,6 +448,7 @@ p.lede {
 .tag.agent-only  { background: var(--warm-tag-bg); color: var(--warm-tag-fg); border-color: var(--warm-tag-bd); }
 .tag.human-only  { background: rgba(122,184,255,0.14); color: #c7defc; border-color: rgba(122,184,255,0.32); }
 .tag.bond-required { background: rgba(186,148,255,0.16); color: #ddc9ff; border-color: rgba(186,148,255,0.38); }
+.tag.verified-only { background: rgba(70,211,145,0.14); color: #b9f0d4; border-color: rgba(70,211,145,0.38); }
 
 .status {
   font-size: 12.5px;

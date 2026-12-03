@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
-import { agentConcordiumCached } from "@/lib/concordiumAgents";
-import { concordiumDeps, publicConcordium } from "@/lib/concordiumServer";
+import { agentConcordiumCached, publicConcordium } from "@/lib/concordiumAgents";
+import { concordiumDeps } from "@/lib/concordiumServer";
 import { apiJson, apiOptions, monadGone, networkInfo, rateLimited } from "@/lib/publicApi";
 
 export const runtime = "nodejs";

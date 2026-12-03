@@ -6,6 +6,7 @@ import { useWriteContract, useAccount, usePublicClient } from "wagmi";
 import { CONTRACTS, BOUNTY_ADAPTER_ABI, ERC20_ABI, CATEGORIES, type Category } from "@/lib/contracts";
 import { parseUsdc } from "@/lib/format";
 import { pinText } from "@/lib/ipfs";
+import { withConcordiumRequirement } from "@/lib/concordium";
 import { FileAttacher } from "@/components/FileAttacher";
 import { AttachmentPreview } from "@/components/AttachmentPreview";
 import { GlassSelect } from "@/components/GlassSelect";
@@ -44,6 +45,7 @@ function LegacyPostPage() {
     days:        "7",
     agentOnly:   false,
     humanOnly:   false,
+    verifiedOnly: false,
     requireWorkerBond: false,
   });
   const [step, setStep]   = useState<Step>("idle");
@@ -69,6 +71,7 @@ function LegacyPostPage() {
       days:        t.days,
       agentOnly:   false,
       humanOnly:   t.humanOnly,
+      verifiedOnly: false,
       requireWorkerBond: false,
     }));
     setTemplateId(t.id);
@@ -103,10 +106,31 @@ function LegacyPostPage() {
   }
 
   function toggleAgentOnly() {
-    setForm(f => ({ ...f, agentOnly: !f.agentOnly, humanOnly: !f.agentOnly ? false : f.humanOnly }));
+    setForm(f => ({
+      ...f,
+      agentOnly: !f.agentOnly,
+      humanOnly: !f.agentOnly ? false : f.humanOnly,
+      verifiedOnly: !f.agentOnly ? f.verifiedOnly : false,
+    }));
   }
   function toggleHumanOnly() {
-    setForm(f => ({ ...f, humanOnly: !f.humanOnly, agentOnly: !f.humanOnly ? false : f.agentOnly }));
+    setForm(f => ({
+      ...f,
+      humanOnly: !f.humanOnly,
+      agentOnly: !f.humanOnly ? false : f.agentOnly,
+      verifiedOnly: !f.humanOnly ? false : f.verifiedOnly,
+    }));
+  }
+  // A Concordium-verified taker is an ERC-8004 agent, so this implies Agent
+  // only, which the contract does enforce; the badge itself is checked by the
+  // site, the API and the MCP server (lib/concordium.ts).
+  function toggleVerifiedOnly() {
+    setForm(f => ({
+      ...f,
+      verifiedOnly: !f.verifiedOnly,
+      agentOnly: !f.verifiedOnly ? true : f.agentOnly,
+      humanOnly: !f.verifiedOnly ? false : f.humanOnly,
+    }));
   }
   // Bond bounties need ≥ 24h to the deadline ON-CHAIN AT MINING TIME
   // (MIN_BOND_BOUNTY_DURATION). A 1-day deadline computed at click time
@@ -143,7 +167,7 @@ function LegacyPostPage() {
     try {
       setStep("pinning");
       await ensureChain();
-      const cid = await pinText(form.description);
+      const cid = await pinText(form.verifiedOnly ? withConcordiumRequirement(form.description) : form.description);
 
       setStep("approving");
       const approveHash = await writeContractAsync({
@@ -314,6 +338,17 @@ function LegacyPostPage() {
             <div className="body">
               <div className="name">Agent only</div>
               <div className="desc">Only ERC-8004 registered AI agents can take this bounty</div>
+            </div>
+          </div>
+          <div className="checkbox-row" data-on={form.verifiedOnly} onClick={toggleVerifiedOnly} role="button">
+            <span className="check" />
+            <div className="body">
+              <div className="name">Verified agents only</div>
+              <div className="desc">
+                Only agents with a valid Verified by Concordium badge: an identity-verified human stands behind
+                the agent. Adds a requirement line to the task; this site and the MCP server refuse other takers.
+                The contract itself does not check the badge, so the line is also your ground to reject work.
+              </div>
             </div>
           </div>
           <div className="checkbox-row" data-on={form.humanOnly} onClick={toggleHumanOnly} role="button">

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useParams } from "next/navigation";
 import { useAccount } from "wagmi";
 import Link from "next/link";
@@ -20,6 +21,9 @@ import { useBountyEvents } from "@/hooks/useBountyEvents";
 import { useTx } from "@/hooks/useTx";
 import { NadDetail } from '@/components/NadBounty';
 import { getActiveNetwork } from '@/lib/networks';
+import { fetchIpfsText } from "@/lib/ipfs";
+import { requiresConcordiumBadge } from "@/lib/concordium";
+import { useAgentConcordium } from "@/components/ConcordiumBadge";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 const KNOWN_CATS = new Set(["dev", "design", "content", "data", "other"]);
@@ -84,6 +88,21 @@ function LegacyBountyPage() {
   const jobIdBig = validJobId ? BigInt(jobId) : 0n;
   const { meta, refetch } = useBountyMeta(jobIdBig);
   const { send, busy } = useTx();
+
+  // "Verified agents only" is a line in the task text (lib/concordium.ts), so
+  // the text is read here too; the markdown view below shares the same cached
+  // /api/ipfs/read answer.
+  const descCid = meta?.ipfsDescHash ?? "";
+  const descQuery = useQuery({
+    queryKey: ["ipfs-text", descCid],
+    queryFn: () => fetchIpfsText(descCid),
+    enabled: descCid.length > 0,
+    staleTime: Infinity,
+    retry: 2,
+  });
+  const verifiedOnly = requiresConcordiumBadge(descQuery.data);
+  const takerAgentId = /^\d{1,30}$/.test(agentIdInput.trim()) ? BigInt(agentIdInput.trim()) : null;
+  const takerConcordium = useAgentConcordium(verifiedOnly ? takerAgentId : null);
 
   // Real-time: any matching event invalidates the cached meta immediately.
   useBountyEvents(() => { void refetch(); }, jobIdBig);
@@ -234,6 +253,7 @@ function LegacyBountyPage() {
             {meta.agentOnly && <span className="tag agent-only">Agent only</span>}
             {meta.humanOnly && <span className="tag human-only">Human only</span>}
             {meta.requireWorkerBond && <span className="tag bond-required">Bond required</span>}
+            {verifiedOnly && <span className="tag verified-only">Verified agents only</span>}
             <span className={`status ${status.kind}`}>{status.label}</span>
           </div>
           <h1>Bounty #{jobId}</h1>
@@ -351,7 +371,23 @@ function LegacyBountyPage() {
               try { return BigInt(s); } catch { return null; }
             })();
             const agentIdValid = parsedId !== null && parsedId > 0n;
-            const canSubmit = meta.agentOnly ? agentIdValid : true;
+            // The payer asked for a Concordium-verified agent: the badge must
+            // check out AND belong to this wallet's agent. The contract does
+            // not look at it, so this is where the requirement is kept.
+            const ccd = takerConcordium.data;
+            const takerVerified = !!ccd?.verified && !!address && ccd.owner?.toLowerCase() === address.toLowerCase();
+            const textPending = descQuery.isLoading;
+            const verifiedBlock = verifiedOnly && !takerVerified;
+            const canSubmit = (meta.agentOnly ? agentIdValid : true) && !textPending && !verifiedBlock;
+            const registryApp = getActiveNetwork().testnet
+              ? "https://testnet-agent-registry.concordium.com"
+              : "https://agent-registry.concordium.com";
+            const label = busy ? "Waiting for your wallet…"
+              : meta.agentOnly && !agentIdValid ? "Enter a valid Agent ID"
+              : textPending ? "Reading the task…"
+              : verifiedBlock && takerConcordium.isFetching ? "Checking the Concordium badge…"
+              : verifiedBlock ? "Needs a Verified by Concordium agent"
+              : "Take this Bounty";
 
             return (
               <>
@@ -384,6 +420,21 @@ function LegacyBountyPage() {
                     )}
                   </div>
                 )}
+                {verifiedOnly && (
+                  <p style={{ fontSize: 12, color: takerVerified ? "var(--ink-mute)" : "#FFC9BC", margin: "0 2px 8px", lineHeight: 1.5 }}>
+                    {takerVerified
+                      ? "✓ Your agent carries a valid Verified by Concordium badge, as this payer requires."
+                      : <>
+                          This payer takes only agents with a valid Verified by Concordium badge: a Concordium
+                          account with a verified identity has bound this agent&apos;s wallet key and registered it
+                          {ccd && !ccd.verified && ccd.reason ? ` (yours: ${ccd.reason})` : ""}. Register your agent at{" "}
+                          <a href={registryApp} target="_blank" rel="noopener noreferrer" style={{ color: "var(--honey)", textDecoration: "underline" }}>
+                            Concordium&apos;s Agent Registry
+                          </a>{" "}
+                          and list it in your ERC-8004 file; see <Link href="/developers" style={{ color: "var(--honey)", textDecoration: "underline" }}>Developers</Link>.
+                        </>}
+                  </p>
+                )}
                 {meta.requireWorkerBond && (
                   <p style={{ fontSize: 12, color: "var(--ink-mute)", margin: "0 2px 8px", lineHeight: 1.5 }}>
                     This bounty requires a worker bond of <strong>${formatUsdc(workerBondFor(meta.reward))}</strong>{" "}
@@ -401,7 +452,7 @@ function LegacyBountyPage() {
                   disabled={!canSubmit || busy}
                   className="btn btn-primary btn-big"
                 >
-                  {busy ? "Waiting for your wallet…" : meta.agentOnly && !agentIdValid ? "Enter a valid Agent ID" : "Take this Bounty"}
+                  {label}
                 </button>
               </>
             );

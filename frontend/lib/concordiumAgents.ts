@@ -140,6 +140,24 @@ export async function agentConcordium(agentId: bigint, deps: AgentConcordiumDeps
   return { ...base, owner, claimed: true, verdict };
 }
 
+/** The public JSON shape of one agent's Concordium status (API and site badge). */
+export function publicConcordium(a: AgentConcordium) {
+  const v = a.verdict;
+  return {
+    agentId: a.agentId,
+    concordiumNetwork: a.network,
+    owner: a.owner,
+    claimed: a.claimed,
+    verified: v?.verified === true,
+    badge: v?.badge ?? null,
+    checkUrl: v?.verified ? v.checkUrl : null,
+    concordiumAccount: v?.verified ? v.ownerAccount : null,
+    reason: v && !v.verified ? v.reason : (a.error ?? null),
+    retryable: Boolean(a.error) || (v !== null && !v.verified && v.retryable === true),
+    ...(a.otherNetworkOnly ? { note: `Only a Concordium ${a.network === "mainnet" ? "testnet" : "mainnet"} badge is listed; this site accepts ${a.network} only.` } : {}),
+  };
+}
+
 // The file read is the slow part (RPC plus an IPFS gateway); a few minutes per
 // instance is fresh enough for a badge that changes when its owner re-registers.
 const OK_TTL_MS = 5 * 60_000;

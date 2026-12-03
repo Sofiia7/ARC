@@ -6,12 +6,15 @@ import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
   CONCORDIUM,
+  CONCORDIUM_REQUIREMENT,
   clearConcordiumCache,
   concordiumClaims,
   concordiumNetworkFor,
   evmAddressOfKey,
+  requiresConcordiumBadge,
   verifyConcordiumWorker,
   verifyConcordiumWorkerCached,
+  withConcordiumRequirement,
   type ConcordiumClaim,
 } from "../lib/concordium";
 
@@ -96,6 +99,19 @@ test("networks: a testnet site takes testnet badges only, production mainnet onl
   assert.equal(concordiumNetworkFor(false), "mainnet");
   assert.deepEqual(CONCORDIUM.testnet.cis8004, { index: 12802, subindex: 0 });
   assert.deepEqual(CONCORDIUM.mainnet.cis8, { index: 10081, subindex: 0 });
+});
+
+test("requirement: the payer's line is appended once and recognised, a mere mention is not", () => {
+  const body = "# Summarise the paper\n\nSubmit a gist.\n";
+  const marked = withConcordiumRequirement(body);
+  assert.ok(marked.startsWith("# Summarise the paper\n\nSubmit a gist.\n\n> **Taker requirement"));
+  assert.ok(marked.endsWith(`${CONCORDIUM_REQUIREMENT}\n`));
+  assert.equal(withConcordiumRequirement(marked), marked);
+  assert.equal(requiresConcordiumBadge(marked), true);
+  assert.equal(requiresConcordiumBadge("taker requirement: verified by concordium"), true);
+  assert.equal(requiresConcordiumBadge(body), false);
+  assert.equal(requiresConcordiumBadge("Write about Verified by Concordium badges for agents."), false);
+  assert.equal(requiresConcordiumBadge(null), false);
 });
 
 test("key: an uncompressed CIS-8 Ethereum key maps to its address, other keys do not", () => {

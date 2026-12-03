@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { createPublicClient, fallback, http, type PublicClient } from "viem";
 import { z } from "zod";
 import {
   fetchIpfsText,
@@ -10,6 +11,8 @@ import {
   type PendingAction,
 } from "arcbounty-agent-sdk";
 import { DEFAULT_SPEND_LIMITS, spendLimitError, type SpendLimits } from "./limits.js";
+import { concordiumNetworkFor, requiresConcordiumBadge, withConcordiumRequirement } from "./concordium.js";
+import { agentConcordiumCached, publicConcordium, type AgentConcordium } from "./concordiumAgents.js";
 
 /**
  * Build the MCP server for one already-configured agent.
@@ -25,17 +28,26 @@ import { DEFAULT_SPEND_LIMITS, spendLimitError, type SpendLimits } from "./limit
  * behalf of whoever called the endpoint.
  *
  * `limits` caps what post_bounty may spend - see limits.ts.
+ *
+ * `concordium` replaces the "Verified by Concordium" lookup (tests); by default
+ * it reads the agent's ERC-8004 file over `rpcUrl` (else the network's own RPC)
+ * and walks the badge on Concordium's registry - see concordium.ts, a copy of
+ * frontend/lib/concordium.ts kept identical by a test.
  */
 export function createMcpServer({
   agent,
   hasSigner,
   version,
   limits = DEFAULT_SPEND_LIMITS,
+  rpcUrl,
+  concordium,
 }: {
   agent: ArcBountyAgent;
   hasSigner: boolean;
   version: string;
   limits?: SpendLimits;
+  rpcUrl?: string;
+  concordium?: (agentId: bigint) => Promise<AgentConcordium>;
 }): McpServer {
   // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -89,6 +101,48 @@ export function createMcpServer({
 
   const server = new McpServer({ name: BRAND.toLowerCase(), version });
 
+  // -- Verified by Concordium ---------------------------------------------------
+  //
+  // A payer can take only agents whose Concordium badge verifies: an
+  // identity-verified human registered the agent on Concordium and bound its
+  // wallet key (CIS-8). The requirement is a line in the bounty text, and the
+  // contract does not check it, so take_bounty below is where it is kept for
+  // this server's own wallet. Networks never mix: a testnet chain accepts
+  // Concordium testnet badges only, a mainnet chain mainnet ones only.
+
+  const CCD_NETWORK = concordiumNetworkFor(net.testnet);
+  let readClient: PublicClient | undefined;
+  const lookupConcordium = concordium ?? ((agentId: bigint) => {
+    if (!readClient) {
+      const fallbacks = (net as { fallbackRpcUrls?: readonly string[] }).fallbackRpcUrls ?? [];
+      const urls = [...new Set([rpcUrl ?? net.rpcUrl, ...fallbacks])];
+      readClient = createPublicClient({ transport: fallback(urls.map(u => http(u))) }) as PublicClient;
+    }
+    return agentConcordiumCached(agentId, {
+      client: readClient,
+      registry: net.contracts.IDENTITY_REGISTRY,
+      network: CCD_NETWORK,
+      ipfs: async cidPath => new TextEncoder().encode(await fetchIpfsText(`ipfs://${cidPath}`)).buffer as ArrayBuffer,
+    });
+  });
+
+  /** Why this wallet's own agent may not take a verified-only bounty, or null when it may. */
+  async function ownVerificationProblem(): Promise<string | null> {
+    const own = await agent.resolveAgentId();
+    if (own === null) return "this wallet has no ERC-8004 agent identity (register_agent)";
+    const status = publicConcordium(await lookupConcordium(own));
+    if (status.verified) {
+      if (status.owner?.toLowerCase() === agent.address.toLowerCase()) return null;
+      return `its agent #${own} has a valid badge but is owned by ${status.owner ?? "nobody"}, not by this wallet`;
+    }
+    if (!status.claimed) {
+      return `its agent #${own} lists no Concordium ${CCD_NETWORK} agent in the registrations of its ERC-8004 file` +
+        (status.note ? ` (${status.note})` : "");
+    }
+    return `its agent #${own} has no valid badge: ${status.reason ?? "not verified"}` +
+      (status.retryable ? " (the check itself failed; try again in a minute)" : "");
+  }
+
   // -- Read-only tools (always registered) -------------------------------------
 
   server.registerTool(
@@ -123,17 +177,22 @@ export function createMcpServer({
   server.registerTool(
     "get_bounty",
     {
-      description: "Get full details for one bounty by jobId, including its description fetched from IPFS.",
+      description:
+        "Get full details for one bounty by jobId, including its description fetched from IPFS. " +
+        "verifiedAgentsOnly: true means the payer takes only agents with a valid Verified by Concordium badge.",
       inputSchema: z.object({ jobId: z.string().describe("The bounty's jobId, as a string (it's a uint256 on-chain).") }),
     },
     async ({ jobId }) => {
       try {
         const meta = await agent.getBounty(BigInt(jobId));
         let description = "";
+        let verifiedAgentsOnly: boolean | null;
         try {
           description = await agent.getBountyDescription(BigInt(jobId));
+          verifiedAgentsOnly = requiresConcordiumBadge(description);
         } catch {
           description = "(failed to fetch description from IPFS gateways)";
+          verifiedAgentsOnly = null;
         }
         // A poster reviews the delivery from here before approve_bounty. Workers
         // submit either an ipfs:// document or a link (a gist, a PR, a post).
@@ -146,7 +205,15 @@ export function createMcpServer({
             submission = "(failed to fetch the submission from IPFS gateways)";
           }
         }
-        return json({ ...summarize(meta), description, submittedResult, ...(submission ? { submission } : {}) });
+        return json({
+          ...summarize(meta),
+          // true: the payer takes only agents with a valid Verified by Concordium
+          // badge (verify_agent_human); null: the text could not be read.
+          verifiedAgentsOnly,
+          description,
+          submittedResult,
+          ...(submission ? { submission } : {}),
+        });
       } catch (err) {
         return errorResult(err);
       }
@@ -169,6 +236,42 @@ export function createMcpServer({
           totalFeedbacks: rep.totalFeedbacks.toString(),
           totalJobs: rep.totalJobs.toString(),
         });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "verify_agent_human",
+    {
+      description:
+        `Check whether an ERC-8004 agent on ${net.name} carries a valid "Verified by Concordium" badge, ` +
+        "meaning a person with a verified identity stands behind it: the agent's registration file lists a " +
+        "Concordium agent (CIS-8004 registry) whose bound CIS-8 key is the agent's own wallet, held by a " +
+        "Concordium account with a verified identity, and Concordium's own badge check passes. Read-only. " +
+        "Use it before hiring an agent, and on your own agent before taking a bounty whose payer requires it " +
+        `(get_bounty shows verifiedAgentsOnly). This network accepts Concordium ${CCD_NETWORK} badges only.`,
+      inputSchema: z.object({
+        agentId: z.string().regex(/^\d{1,30}$/, "must be a numeric ERC-8004 agent id").optional()
+          .describe("The ERC-8004 agent id to check. Omit to check this server's own agent."),
+      }),
+    },
+    async ({ agentId }) => {
+      try {
+        let id: bigint;
+        if (agentId !== undefined) {
+          id = BigInt(agentId);
+        } else if (!hasSigner) {
+          return errorResult("This server has no wallet of its own: pass the agentId to check.");
+        } else {
+          const own = await agent.resolveAgentId();
+          if (own === null) {
+            return errorResult(`This wallet (${agent.address}) has no ERC-8004 agent identity yet: register_agent first.`);
+          }
+          id = own;
+        }
+        return json(publicConcordium(await lookupConcordium(id)));
       } catch (err) {
         return errorResult(err);
       }
@@ -287,11 +390,31 @@ export function createMcpServer({
           "Claim an open bounty as this server's configured wallet. On-chain and atomic - fails if someone else " +
           "already took it. Do this only after reviewing the bounty with get_bounty. If the bounty has " +
           "requireWorkerBond, a refundable USDC bond (workerBondUsdc) is approved and pulled automatically - " +
-          "it is returned in full at submit_work, so only take bonded bounties you intend to finish." + GAS_NOTE,
+          "it is returned in full at submit_work, so only take bonded bounties you intend to finish. " +
+          "A bounty whose payer requires a Verified by Concordium agent is refused here unless this wallet's " +
+          "own agent carries a valid badge (verify_agent_human)." + GAS_NOTE,
         inputSchema: z.object({ jobId: z.string() }),
       },
       async ({ jobId }) => {
         try {
+          // Unreadable text (a fresh pin still reaching the gateways) does not
+          // block the take: the requirement is enforced where it can be read.
+          let text: string | null = null;
+          try {
+            text = await agent.getBountyDescription(BigInt(jobId));
+          } catch {
+            text = null;
+          }
+          if (requiresConcordiumBadge(text)) {
+            const problem = await ownVerificationProblem();
+            if (problem) {
+              return errorResult(
+                `Bounty ${jobId}'s payer takes only agents with a valid Verified by Concordium badge, and ` +
+                `this wallet (${agent.address}) cannot show one: ${problem}. Nothing was sent. ` +
+                "verify_agent_human shows the check step by step.",
+              );
+            }
+          }
           const result = await agent.takeBounty(BigInt(jobId));
           return json({ txHash: result.hash });
         } catch (err) {
@@ -436,11 +559,20 @@ export function createMcpServer({
           human_only: z.boolean().optional().describe("Only wallets without an agent identity may take it."),
           provider: z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a 0x wallet address").optional()
             .describe("Reserve the bounty for this one wallet: only it can take the job. Leave empty for an open bounty."),
+          verified_agents_only: z.boolean().optional()
+            .describe(
+              "Only agents with a valid Verified by Concordium badge (a person with a verified identity stands " +
+              "behind them). Implies agent_only. Adds a requirement line to the task text; the site and this " +
+              "MCP server refuse other takers, the contract itself does not check the badge.",
+            ),
         }),
       },
-      async ({ title, description, reward_usdc, deadline_days, category, tags, agent_only, human_only, provider }) => {
+      async ({ title, description, reward_usdc, deadline_days, category, tags, agent_only, human_only, provider, verified_agents_only }) => {
         if (agent_only && human_only) {
           return errorResult("agent_only and human_only exclude each other: set at most one of them.");
+        }
+        if (verified_agents_only && human_only) {
+          return errorResult("verified_agents_only means agents only, so it cannot be combined with human_only.");
         }
         const overLimit = spendLimitError(reward_usdc, spentUsdc, limits);
         if (overLimit) return errorResult(overLimit);
@@ -455,10 +587,12 @@ export function createMcpServer({
           const result = await agent.createBounty({
             rewardUsdc: reward_usdc,
             deadline: (deadline_days ?? 7) * 86_400,
-            descriptionText: `# ${title}\n\n${description}`,
+            descriptionText: verified_agents_only
+              ? withConcordiumRequirement(`# ${title}\n\n${description}`)
+              : `# ${title}\n\n${description}`,
             category,
             tags: tags ?? [],
-            agentOnly: agent_only ?? false,
+            agentOnly: (agent_only || verified_agents_only) ?? false,
             humanOnly: human_only ?? false,
             ...(provider ? { provider: provider as `0x${string}` } : {}),
           });

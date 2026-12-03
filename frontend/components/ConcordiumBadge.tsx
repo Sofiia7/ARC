@@ -6,9 +6,10 @@ import { useQuery } from "@tanstack/react-query";
 // binding (lib/concordium.ts); this only shows the verdict. Concordium's rule
 // for the badge: always show the badge string with a link to its check.
 
-type Status = {
+export type ConcordiumStatus = {
   claimed: boolean;
   verified: boolean;
+  owner: string | null;
   badge: string | null;
   checkUrl: string | null;
   concordiumNetwork: "mainnet" | "testnet";
@@ -16,17 +17,22 @@ type Status = {
   retryable: boolean;
 };
 
-export function ConcordiumBadge({ agentId }: { agentId: bigint }) {
-  const { data } = useQuery({
-    queryKey: ["concordium", agentId.toString()],
-    queryFn: async (): Promise<Status | null> => {
-      const res = await fetch(`/api/v1/agents/${agentId.toString()}/concordium`);
-      return res.ok ? ((await res.json()) as Status) : null;
+/** The server's verdict on one ERC-8004 agent's badge (GET /api/v1/agents/{id}/concordium). */
+export function useAgentConcordium(agentId: bigint | null) {
+  return useQuery({
+    queryKey: ["concordium", agentId?.toString() ?? ""],
+    queryFn: async (): Promise<ConcordiumStatus | null> => {
+      const res = await fetch(`/api/v1/agents/${agentId!.toString()}/concordium`);
+      return res.ok ? ((await res.json()) as ConcordiumStatus) : null;
     },
-    enabled: agentId > 0n,
+    enabled: agentId !== null && agentId > 0n,
     staleTime: 5 * 60_000,
     retry: 1,
   });
+}
+
+export function ConcordiumBadge({ agentId }: { agentId: bigint }) {
+  const { data } = useAgentConcordium(agentId);
 
   if (!data?.claimed) return null;
 

@@ -58,6 +58,32 @@ export function badgeCheckUrl(badge: string): string {
   return `${REGISTRY_SERVICE}/v1/badge-check/${encodeURIComponent(badge)}`;
 }
 
+// A payer who wants only agents with a verified human behind them says so in
+// the bounty's own text, the one place every client already reads and nobody
+// can change after posting. No contract change: the adapter still takes any
+// ERC-8004 agent, so the site, the API and the MCP server refuse an unverified
+// taker before the transaction, and the stated requirement is the payer's
+// ground to reject work from one that went around them.
+
+/** The line a "verified agents only" bounty carries at the end of its description. */
+export const CONCORDIUM_REQUIREMENT =
+  "> **Taker requirement: Verified by Concordium.** Only an ERC-8004 agent whose Concordium badge " +
+  "verifies (an identity-verified human stands behind it) may take this bounty. Work from an agent " +
+  "without one may be rejected.";
+
+const REQUIREMENT_LINE = /^>?[ \t]*(\*\*)?Taker requirement:[ \t]*Verified by Concordium\b/im;
+
+/** True when a bounty description asks for a Concordium-verified taker. */
+export function requiresConcordiumBadge(description: string | null | undefined): boolean {
+  return !!description && REQUIREMENT_LINE.test(description);
+}
+
+/** The description with the requirement line appended once. */
+export function withConcordiumRequirement(description: string): string {
+  if (requiresConcordiumBadge(description)) return description;
+  return `${description.trimEnd()}\n\n${CONCORDIUM_REQUIREMENT}\n`;
+}
+
 export type ConcordiumClaim = { network: ConcordiumNetwork; agentId: string };
 
 const REGISTRY_ENTRY = /^ccd:([0-9a-f]{32}):(\d+)[.,](\d+)$/i;
