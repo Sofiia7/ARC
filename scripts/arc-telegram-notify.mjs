@@ -12,14 +12,16 @@
  * State is one number, the last block already reported, kept in STATE_FILE
  * between runs (the workflow carries it in the Actions cache). With no state the
  * run starts ~25 minutes back, so history is never replayed into the chat.
- * GitHub starts the "every 10 minutes" runs hours apart; a run reads at most
- * maxBlocksPerRun blocks, oldest first, and a later run picks up the rest, so a
- * late run delays alerts and does not drop them. Only a backlog older than
- * maxBacklog (what the RPC still serves, ~2 days) is skipped, with a note.
+ * GitHub starts the "every 10 minutes" runs hours apart (since late November
+ * often once a day), so a run reads the whole backlog, oldest first, for up to
+ * READ_BUDGET_S seconds, and a later run picks up whatever is left: a late run
+ * delays alerts and does not drop them. Only a backlog older than maxBacklog
+ * (what the RPC still serves, ~2 days) is skipped, with a note.
  *
  * Env: TG_BOT_TOKEN and TG_BOT_CHAT (without them it reports nothing and keeps
  * its state), NETWORK (default arc-mainnet), STATE_FILE (default
- * .notify-state/<network>.json), ARC_MAINNET_RPC_URL, BASE_MAINNET_RPC_URL.
+ * .notify-state/<network>.json), ARC_MAINNET_RPC_URL, BASE_MAINNET_RPC_URL,
+ * READ_BUDGET_S (default 300).
  *
  * Local dry run, prints instead of sending and saves no state:
  *   node scripts/arc-telegram-notify.mjs --dry-run --from-block 21153190
@@ -39,10 +41,13 @@ const NETWORKS = {
     site: "https://arcbounty.app",
     tx: "https://arcexplorer.org/tx/",
     chunk: 90_000n, // Blockdaemon serves eth_getLogs up to 100k blocks
+    minChunk: 90_000n, // one RPC, nothing smaller to fall back to
+    pauseMs: 0, // ~2 days is 4 requests
     firstRunLookback: 3_000n, // ~25 minutes at ~2 blocks a second
-    maxBlocksPerRun: 360_000n, // ~2 days, 4 requests
-    // Blockdaemon prunes logs: 360,000 blocks back served, 400,000 answered
-    // "pruned history unavailable" (checked 2026-11-12).
+    // Blockdaemon prunes logs and the window moves: 360,000 blocks back served
+    // on 2026-11-12, only 268,750 (~38 hours) on 2026-12-05; older blocks get
+    // "pruned history unavailable". A run that meets it skips to the oldest
+    // block still served (oldestServed), so this is only the outer limit.
     maxBacklog: 360_000n,
     payCommand: () => "cd /d C:\\Server\\ARC\\scripts && npx tsx review-mainnet-submissions.ts",
   },
@@ -57,20 +62,25 @@ const NETWORKS = {
     rpcs: [process.env.BASE_MAINNET_RPC_URL, "https://mainnet.base.org", "https://base-rpc.publicnode.com"],
     site: "https://basebounty.app",
     tx: "https://basescan.org/tx/",
-    // mainnet.base.org tightened eth_getLogs from 2,000 blocks to 1,000 on
-    // 2026-09-22, then to "a 500 range" (toBlock - fromBlock <= 500) by
-    // 2026-10-05, and every Base run failed until this came down with it.
-    // A chunk of 500 asks for toBlock - fromBlock = 499.
-    chunk: 500n,
+    // The configured RPC (BASE_ALERTS_RPC_URL, Tenderly) serves eth_getLogs up
+    // to 1,000 blocks and refuses 2,000 with -32602 (checked from a GitHub
+    // runner on 2026-12-05). mainnet.base.org takes only "a 500 range"
+    // (toBlock - fromBlock <= 500) since 2026-10-05, so a range that fails on
+    // every RPC is read again as two halves of minChunk.
+    chunk: 1_000n,
+    minChunk: 500n,
+    // Tenderly answers 429 to back-to-back calls; with 100 ms between them it
+    // took 60 of 60 (2026-12-05). A full 2-day backlog is 864 calls, ~3-4 min.
+    pauseMs: 150,
     // Base moved from 2 s to 0.2 s blocks on 2026-11-05 (~17:58 UTC; measured
     // from block timestamps: 5 blocks a second). Counted in blocks on purpose:
     // this is what getLogs takes. If Base changes its block time again, redo
-    // these three. A run that is further behind than maxBlocksPerRun no longer
-    // skips anything (GitHub started runs 10.5 and 8.5 hours apart on
-    // 2026-11-09 and 2026-11-12): it reads this much and the next run goes on.
+    // these. Until 2026-12-05 a run read at most 144,000 blocks (~8 hours);
+    // when GitHub went down to about one run a day the backlog reached
+    // maxBacklog on 2026-12-04 and two runs skipped ~27 hours of blocks (no
+    // adapter logs in them, checked). A run now reads the whole backlog.
     firstRunLookback: 9_000n, // ~30 minutes at 0.2 s blocks
-    maxBlocksPerRun: 144_000n, // ~8 hours, 288 requests on the public RPC, 2-3 min
-    // ~2 days, as on Arc; mainnet.base.org served 3-day-old logs on 2026-11-12.
+    // ~2 days, as on Arc; Tenderly served 4-day-old logs on 2026-12-05.
     maxBacklog: 864_000n,
     payCommand: jobId => `cd /d C:\\Server\\ARC\\scripts && set "ARC_NETWORK=base-mainnet" && set "ALLOW_MAINNET=yes" && npx tsx --env-file=..\\.env approve-bounty.ts ${jobId} 95`,
   },
@@ -87,6 +97,8 @@ const fromArg = args.includes("--from-block") ? BigInt(args[args.indexOf("--from
 const STATE_FILE = process.env.STATE_FILE || `.notify-state/${NETWORK}.json`;
 const TOKEN = process.env.TG_BOT_TOKEN?.trim();
 const CHAT = process.env.TG_BOT_CHAT?.trim();
+// Time for reading logs per run; the workflow job has 15 minutes for both networks.
+const READ_BUDGET_MS = Number(process.env.READ_BUDGET_S || 300) * 1000;
 
 const EVENTS = parseAbi([
   "event BountyCreated(uint256 indexed jobId, address indexed poster, uint256 reward, string category, uint256 deadline)",
@@ -200,13 +212,71 @@ async function send(text) {
     console.log(`--- would send ---\n${text}\n`);
     return;
   }
-  const res = await fetch(`https://api.telegram.org/bot${TOKEN}/sendMessage`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ chat_id: CHAT, text, parse_mode: "HTML", disable_web_page_preview: true }),
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!res.ok) throw new Error(`Telegram answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  // Three tries: on 2026-12-04 one "fetch failed" to Telegram turned a clean
+  // read into a red run. A message lost to a blip could at worst arrive twice.
+  for (let attempt = 1; ; attempt++) {
+    let res;
+    try {
+      res = await fetch(`https://api.telegram.org/bot${TOKEN}/sendMessage`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: CHAT, text, parse_mode: "HTML", disable_web_page_preview: true }),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (err) {
+      if (attempt >= 3) throw err;
+      console.log(`Telegram unreachable (${err.cause?.code ?? err.name}), retrying`);
+      await pause(attempt * 5_000);
+      continue;
+    }
+    if (res.ok) return;
+    const body = (await res.text()).slice(0, 200);
+    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+      let wait = attempt * 5_000;
+      try {
+        const after = JSON.parse(body)?.parameters?.retry_after;
+        if (after > 0) wait = Math.min(after, 60) * 1000;
+      } catch {
+        // not JSON, keep the default wait
+      }
+      console.log(`Telegram answered ${res.status}, retrying`);
+      await pause(wait);
+      continue;
+    }
+    throw new Error(`Telegram answered ${res.status}: ${body}`);
+  }
+}
+
+// One getLogs range; a range every RPC refuses is read again as two halves,
+// down to net.minChunk (the configured RPC takes 1,000 blocks on Base, the
+// public fallback 500).
+async function getLogs(fromBlock, toBlock) {
+  try {
+    return await pub.getLogs({ address: net.adapter, events: EVENTS, fromBlock, toBlock });
+  } catch (err) {
+    const size = toBlock - fromBlock + 1n;
+    if (size <= net.minChunk) throw err;
+    const mid = fromBlock + size / 2n - 1n;
+    return [...(await getLogs(fromBlock, mid)), ...(await getLogs(mid + 1n, toBlock))];
+  }
+}
+
+const isPruned = err => /pruned/i.test(`${err?.details ?? ""} ${err?.message ?? ""}`);
+
+// The oldest block the RPC still serves logs for, to within 100 blocks
+// (~12 calls): `refused` is pruned, `served` (the head) is not.
+async function oldestServed(refused, served) {
+  while (served - refused > 100n) {
+    const mid = (refused + served) / 2n;
+    try {
+      await pub.getLogs({ address: net.adapter, fromBlock: mid, toBlock: mid });
+      served = mid;
+    } catch (err) {
+      if (!isPruned(err)) throw err;
+      refused = mid;
+    }
+  }
+  return served;
 }
 
 async function main() {
@@ -228,16 +298,31 @@ async function main() {
     console.log(`nothing new: head ${head}, last reported ${saved}`);
     return;
   }
-  // Oldest blocks first: a run that starts further behind than one budget
-  // reads the budget and saves its end, the next run continues from there.
-  const to = from + net.maxBlocksPerRun - 1n < head ? from + net.maxBlocksPerRun - 1n : head;
-
+  // Oldest blocks first, up to the head or until the read budget is spent; the
+  // run saves where it stopped and the next one continues from there.
+  const deadline = Date.now() + READ_BUDGET_MS;
+  const requested = from;
   const logs = [];
-  for (let start = from; start <= to; start += net.chunk) {
-    const end = start + net.chunk - 1n > to ? to : start + net.chunk - 1n;
-    logs.push(...(await pub.getLogs({ address: net.adapter, events: EVENTS, fromBlock: start, toBlock: end })));
-    // A full run on Base is 288 calls; back to back they trip its rate limit.
-    if (start + net.chunk <= to) await pause(300);
+  let to = from - 1n;
+  while (to < head && Date.now() < deadline) {
+    const start = to + 1n;
+    const end = start + net.chunk - 1n > head ? head : start + net.chunk - 1n;
+    try {
+      logs.push(...(await getLogs(start, end)));
+    } catch (err) {
+      // Only the oldest blocks of a run can be pruned away; any other failure
+      // fails the run and the next one retries from the same block.
+      if (start !== from || !isPruned(err)) throw err;
+      from = await oldestServed(from, head);
+      to = from - 1n;
+      continue;
+    }
+    to = end;
+    // Back to back calls trip the Base RPC's rate limit.
+    if (to < head && net.pauseMs) await pause(net.pauseMs);
+  }
+  if (from > requested) {
+    notes.push(`ℹ️ ${net.brand}: the RPC no longer serves blocks ${requested}..${from - 1n}, events in them were skipped, see ${net.site}`);
   }
   logs.sort((x, y) => (x.blockNumber === y.blockNumber ? x.logIndex - y.logIndex : Number(x.blockNumber - y.blockNumber)));
   console.log(`${NETWORK} blocks ${from}..${to}: ${logs.length} event(s)`);
@@ -257,6 +342,7 @@ async function main() {
 }
 
 main().catch(err => {
-  console.error(err instanceof Error ? err.message : err);
+  // "fetch failed" alone does not say what failed; the cause code does (ECONNRESET, ...).
+  console.error(err instanceof Error ? `${err.message}${typeof err.cause?.code === "string" ? ` (${err.cause.code})` : ""}` : err);
   process.exit(1);
 });
