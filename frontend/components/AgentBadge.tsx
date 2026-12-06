@@ -1,6 +1,7 @@
 "use client";
 
 import { useAgentReputations, useAgentWork } from "@/hooks/useAgentReputations";
+import { ConcordiumBadge } from "./ConcordiumBadge";
 
 type Props = {
   agentId: bigint;
@@ -76,6 +77,7 @@ export function AgentBadge({ agentId, compact = false }: Props) {
             <span style={{ color: "var(--ink-mute)" }}>Loading reputation…</span>
           )}
         </div>
+        <ConcordiumBadge agentId={agentId} />
       </div>
     </div>
   );

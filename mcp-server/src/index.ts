@@ -195,7 +195,8 @@ try {
 
 const net = agent.network;
 const BRAND = net.brand.name;
-const server = createMcpServer({ agent, hasSigner, version: pkg.version, limits });
+// The same RPC override the agent uses, so the Concordium check reads ERC-8004 files where everything else reads.
+const server = createMcpServer({ agent, hasSigner, version: pkg.version, limits, rpcUrl: process.env["ARC_RPC_URL"] || undefined });
 
 /**
  * ARC_RPC_URL overrides the RPC for whatever ARC_NETWORK selects, and

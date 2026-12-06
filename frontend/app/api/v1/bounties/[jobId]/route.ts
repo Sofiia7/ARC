@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { CONTRACTS, BOUNTY_ADAPTER_ABI } from "@/lib/contracts";
 import type { BountyMeta } from "@/components/BountyCard";
 import { fetchIpfsServerCached } from "@/lib/ipfsServer";
+import { requiresConcordiumBadge } from "@/lib/concordium";
 import {
   apiJson, apiOptions, loadBoard, monadGone, networkInfo, nowSec, rateLimited, readFailed, serverClient, toPublicBounty,
 } from "@/lib/publicApi";
@@ -64,9 +65,16 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ jobI
     }
   }
 
+  // The payer's "verified agents only" requirement lives in the task text
+  // (lib/concordium.ts), so it is known only when the text was read: null
+  // means the text could not be fetched, not that the bounty is open to all.
   return apiJson({
     ...networkInfo(),
-    bounty: descriptionText === undefined ? bounty : { ...bounty, descriptionText },
+    bounty: descriptionText === undefined ? bounty : {
+      ...bounty,
+      descriptionText,
+      verifiedAgentsOnly: descriptionText === null ? null : requiresConcordiumBadge(descriptionText),
+    },
   });
 }
 
