@@ -93,8 +93,8 @@ export const NETWORKS = {
     name: "Arc Testnet",
     caip2: "eip155:5042002",
     rpcUrl: "https://rpc.testnet.arc.io",
-    explorerUrl: "https://testnet.arcscan.app",
-    explorerApiUrl: "https://testnet.arcscan.app/api",
+    explorerUrl: "https://explorer.testnet.arc.io",
+    explorerApiUrl: "https://explorer.testnet.arc.io/api",
     explorerName: "ArcScan",
     // Arc's native gas token IS USDC - that is the whole point of the chain.
     // 18 decimals, not 6: USDC on Arc has two interfaces over one balance, the

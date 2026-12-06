@@ -60,7 +60,7 @@ body:
     id: onchain-refs
     attributes:
       label: Transaction hash / jobId / agentId (if any)
-      placeholder: "jobId 155220, tx 0x… on testnet.arcscan.app"
+      placeholder: "jobId 155220, tx 0x… on explorer.testnet.arc.io"
 
   - type: textarea
     id: logs

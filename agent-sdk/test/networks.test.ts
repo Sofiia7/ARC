@@ -29,8 +29,8 @@ describe("resolveNetwork - arc-testnet", () => {
     expect(net.name).toBe("Arc Testnet");
     expect(net.caip2).toBe("eip155:5042002");
     expect(net.rpcUrl).toBe("https://rpc.testnet.arc.io");
-    expect(net.explorerUrl).toBe("https://testnet.arcscan.app");
-    expect(net.explorerApiUrl).toBe("https://testnet.arcscan.app/api");
+    expect(net.explorerUrl).toBe("https://explorer.testnet.arc.io");
+    expect(net.explorerApiUrl).toBe("https://explorer.testnet.arc.io/api");
     expect(net.contracts).toEqual({
       AGENTIC_COMMERCE:    "0x0747EEf0706327138c69792bF28Cd525089e4583",
       IDENTITY_REGISTRY:   "0x8004A818BFB912233c491871b3d84c89A494BD9e",

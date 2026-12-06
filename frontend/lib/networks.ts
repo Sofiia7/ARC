@@ -185,8 +185,8 @@ export const NETWORKS = {
     chainId: 5_042_002,
     name: "Arc Testnet",
     rpcUrl: process.env.NEXT_PUBLIC_RPC_URL ?? "https://rpc.testnet.arc.io",
-    explorerUrl: "https://testnet.arcscan.app",
-    explorerApiUrl: "https://testnet.arcscan.app/api",
+    explorerUrl: "https://explorer.testnet.arc.io",
+    explorerApiUrl: "https://explorer.testnet.arc.io/api",
     explorerName: "ArcScan",
     // Wallets do not ship Arc - onboarding must walk through adding it.
     needsWalletSetup: true,
