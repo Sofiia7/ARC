@@ -1,54 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
-import type { Schema } from "hast-util-sanitize";
+import rehypeSanitize from "rehype-sanitize";
 import { fetchIpfsText } from "@/lib/ipfs";
+import { IPFS_MARKDOWN_SCHEMA, ipfsUrlTransform, rewriteIpfsUrl } from "@/lib/ipfsMarkdown";
 
 type Props = { cid: string };
-
-/**
- * rehype-sanitize schema:
- *  - href / src only from http(s), ipfs, mailto.
- *  - no <script>, no on*, no <iframe>, no <object>, etc.
- *  - <a> may carry target/rel (we always force noopener noreferrer below).
- */
-const SCHEMA: Schema = {
-  ...defaultSchema,
-  protocols: {
-    ...defaultSchema.protocols,
-    href: ["http", "https", "ipfs", "mailto"],
-    src:  ["http", "https", "ipfs"],
-  },
-  attributes: {
-    ...defaultSchema.attributes,
-    a:   [...(defaultSchema.attributes?.a ?? []),   ["target"], ["rel"]],
-    img: [...(defaultSchema.attributes?.img ?? []), ["loading"], ["alt"], ["title"]],
-  },
-};
-
-// Through our own cached, multi-gateway-raced endpoint instead of pointing
-// straight at one public gateway from the browser - see lib/ipfsServer.ts.
-// A single hardcoded gateway (previously ipfs.io) means an image the poster
-// can see (their own upload, likely already warm from posting) can still be
-// a broken icon for the taker if that one gateway hasn't yet picked the
-// content up from Pinata's DHT announcement.
-function rewriteUrl(raw: string | undefined): string {
-  if (!raw) return "";
-  if (raw.startsWith("ipfs://")) return `/api/ipfs/read/${raw.slice(7)}`;
-  return raw;
-}
-
-// react-markdown's defaultUrlTransform lets only http(s), mailto and a few other
-// schemes through, and it runs before rehype-sanitize and before COMPONENTS: every
-// ipfs:// link and image in a submission reached them as "", so attachments showed
-// as broken images and dead links on every bounty page. ipfs:// is rewritten to the
-// read-through endpoint here; anything else still takes the default transform.
-function urlTransform(url: string): string {
-  return url.startsWith("ipfs://") ? rewriteUrl(url) : defaultUrlTransform(url);
-}
 
 function textOf(node: React.ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node);
@@ -69,7 +28,7 @@ const COMPONENTS: Components = {
   a: ({ node: _node, href, children, ...props }) => (
     <a
       {...props}
-      href={withFileName(rewriteUrl(href), textOf(children).trim())}
+      href={withFileName(rewriteIpfsUrl(href), textOf(children).trim())}
       target="_blank"
       rel="noopener noreferrer nofollow"
       className="text-blue-300 hover:text-blue-200 underline"
@@ -80,7 +39,7 @@ const COMPONENTS: Components = {
   img: ({ node: _node, src, alt, ...props }) => (
     <img
       {...props}
-      src={rewriteUrl(typeof src === "string" ? src : "")}
+      src={rewriteIpfsUrl(typeof src === "string" ? src : "")}
       alt={alt ?? ""}
       loading="lazy"
       className="my-3 rounded-lg max-w-full border border-white/10"
@@ -149,8 +108,8 @@ export function IPFSMarkdownClient({ cid }: Props) {
     <div className="prose prose-invert prose-sm max-w-none text-gray-100 leading-relaxed [overflow-wrap:anywhere]">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeSanitize, SCHEMA]]}
-        urlTransform={urlTransform}
+        rehypePlugins={[[rehypeSanitize, IPFS_MARKDOWN_SCHEMA]]}
+        urlTransform={ipfsUrlTransform}
         components={COMPONENTS}
       >
         {content}
