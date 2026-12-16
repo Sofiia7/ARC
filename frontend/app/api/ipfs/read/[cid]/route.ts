@@ -28,7 +28,7 @@ const IP_RATE = { capacity: 120, refillPerSecond: 120 / 60 };
 // HTML or SVG file then rendered INLINE, same-origin as the real app (full
 // script execution), the moment anyone followed a link to it (e.g. an
 // `ipfs://` link the markdown sanitizer allows through, rewritten to this
-// route by IPFSMarkdownClient's rewriteUrl()) - stored XSS via IPFS content.
+// route by lib/ipfsMarkdown's rewriteIpfsUrl()) - stored XSS via IPFS content.
 //
 // Fix: only ever emit a Content-Type from this small safe allowlist. Anything
 // else - including text/html and image/svg+xml, both script-capable - is
