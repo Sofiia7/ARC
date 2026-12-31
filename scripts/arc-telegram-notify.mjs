@@ -330,8 +330,16 @@ async function main() {
     console.log(`::notice::${NETWORK} is ${head - to} blocks behind the head ${head}, the next run continues from ${to + 1n}`);
   }
 
+  // autoApprove() emits BountyAutoApproved and then BountyCompleted in one
+  // transaction. Reporting both sent two messages for one payout, the second
+  // one "Approved and paid", as if the poster had approved (BaseBounty #10,
+  // 2026-12-30: the worker triggered it, the poster never came back).
+  const key = log => `${log.transactionHash}:${log.args.jobId}`;
+  const autoApproved = new Set(logs.filter(log => log.eventName === "BountyAutoApproved").map(key));
+
   for (const note of notes) await send(note);
   for (const log of logs) {
+    if (log.eventName === "BountyCompleted" && autoApproved.has(key(log))) continue;
     const text = await render(log);
     if (text) await send(text);
   }
