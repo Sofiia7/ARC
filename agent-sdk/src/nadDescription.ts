@@ -21,6 +21,29 @@ export type NadContestEncryption = {
 };
 
 /**
+ * Verification rules a poster attaches to a data bounty so a third-party
+ * verifier (e.g. Touchstone) can check each submission's source claims.
+ *
+ * On data bounties a format check can pass while the content is still weak:
+ * a row can look right but the quote or fact it cites may not appear at the
+ * source URL. The `rules` field lets the poster write the acceptance criteria
+ * in plain words; the verifier checks every row against them and returns a
+ * signed pass or fail. The poster still approves or rejects.
+ *
+ * If a source page cannot be read (down, blocked, paywalled), the verifier
+ * reports that and does not count it as a fail.
+ */
+export type NadVerification = {
+  /** Plain-text acceptance rules the verifier checks each row against. */
+  rules: string;
+  /**
+   * Who performs the verification (for example "touchstone"). Optional - the
+   * poster decides which verifier to use, or leaves it open.
+   */
+  verifier?: string;
+};
+
+/**
  * The JSON document a bounty's `ipfsDescHash` points to. The same shape the
  * website writes in frontend/components/NadPost.tsx; the SDK and the site must agree on it.
  */
@@ -29,6 +52,8 @@ export type NadDescription = {
   title: string;
   description: string;
   contestEncryption?: NadContestEncryption;
+  /** Data-bounty verification rules. Optional - only needed when the poster wants source checks. */
+  verification?: NadVerification;
 };
 
 export type CreateDescriptionInput = {
@@ -40,6 +65,12 @@ export type CreateDescriptionInput = {
   contestPublicKey?: string;
   /** Defaults to "sdk-keypair-v1": the site cannot decrypt, the poster keeps the private key. */
   keySource?: NadKeySource;
+  /**
+   * Data-bounty verification: plain-text acceptance rules and optional verifier
+   * name. When set, the description signals to workers and verifiers that
+   * submissions will be source-checked.
+   */
+  verification?: NadVerification;
 };
 
 const PUBLIC_KEY = /^[A-Za-z0-9_-]{43}$/;
@@ -68,6 +99,21 @@ export function createDescription(input: CreateDescriptionInput): NadDescription
   } else if (input.keySource !== undefined) {
     throw new Error("createDescription: keySource only makes sense together with contestPublicKey");
   }
+  if (input.verification !== undefined) {
+    if (typeof input.verification !== "object" || input.verification === null) {
+      throw new Error("createDescription: verification must be an object with a rules string");
+    }
+    if (typeof input.verification.rules !== "string" || !input.verification.rules.trim()) {
+      throw new Error("createDescription: verification.rules must be a non-empty string");
+    }
+    result.verification = { rules: input.verification.rules };
+    if (input.verification.verifier !== undefined) {
+      if (typeof input.verification.verifier !== "string" || !input.verification.verifier.trim()) {
+        throw new Error("createDescription: verification.verifier must be a non-empty string");
+      }
+      result.verification.verifier = input.verification.verifier;
+    }
+  }
   return result;
 }
 
@@ -83,6 +129,8 @@ export type ParsedNadDescription = {
   contestEncryption?: Partial<NadContestEncryption>;
   /** Legacy top-level key written by early demo scripts. */
   contestPublicKey?: string;
+  /** Data-bounty verification rules, if the poster set them. */
+  verification?: NadVerification;
 };
 
 /** Parse a pinned description. Plain text (not JSON) is accepted as the description itself. */
@@ -115,12 +163,30 @@ export function parseNadDescription(text: string): ParsedNadDescription {
     };
   }
   if (typeof object["contestPublicKey"] === "string") parsed.contestPublicKey = object["contestPublicKey"];
+  const verification = object["verification"];
+  if (verification && typeof verification === "object" && !Array.isArray(verification)) {
+    const v = verification as Record<string, unknown>;
+    if (typeof v["rules"] === "string" && v["rules"].trim()) {
+      parsed.verification = { rules: v["rules"] };
+      if (typeof v["verifier"] === "string" && v["verifier"].trim()) {
+        parsed.verification.verifier = v["verifier"];
+      }
+    }
+  }
   return parsed;
 }
 
 /** The key entrants encrypt to: the same lookup the website performs. */
 export function contestPublicKeyOf(description: ParsedNadDescription | NadDescription): string | undefined {
   return description.contestEncryption?.publicKey ?? (description as ParsedNadDescription).contestPublicKey;
+}
+
+/**
+ * True when the description carries data-bounty verification rules. Workers
+ * and verifiers use this to decide whether a submission will be source-checked.
+ */
+export function hasVerification(description: ParsedNadDescription | NadDescription): boolean {
+  return description.verification !== undefined && typeof description.verification.rules === "string" && description.verification.rules.trim().length > 0;
 }
 
 /**

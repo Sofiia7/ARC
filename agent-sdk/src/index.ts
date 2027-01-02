@@ -85,11 +85,13 @@ export {
   serializeDescription,
   parseNadDescription,
   contestPublicKeyOf,
+  hasVerification,
   pinContestEntry,
   type CreateDescriptionInput,
   type NadContestEncryption,
   type NadDescription,
   type NadKeySource,
+  type NadVerification,
   type ParsedNadDescription,
 } from "./nadDescription.js";
 export { computePendingActions, NAD_WINDOWS } from "./nadPending.js";
